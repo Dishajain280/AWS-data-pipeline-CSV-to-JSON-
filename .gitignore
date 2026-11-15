@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Glue / Spark local artifacts
+spark-warehouse/
+metastore_db/
+*.log
+.glue/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
