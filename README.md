@@ -1,75 +1,94 @@
-# CSV → JSON Converter (AWS Glue)
+# CSV → JSON on AWS Glue
 
-An AWS Glue (PySpark) job that reads CSV files from an S3 bucket, runs a data-quality check, and writes the rows out as JSON to a second S3 bucket.
+A serverless **AWS Glue (PySpark)** job that converts CSV files sitting in Amazon S3 into
+newline-delimited JSON in a second S3 bucket, with a data-quality gate in the middle.
+No servers, no cluster to manage — Glue provisions the Spark environment per run.
 
-## Files
+![Pipeline: CSV in S3 → Glue job with data-quality gate → JSON Lines in S3](docs/pipeline.png)
 
-| File | Purpose |
+## At a glance
+
+| Property | Value |
 | --- | --- |
-| `csv_to_json.py` | The Glue job script (ETL: read CSV → evaluate quality → write JSON). |
-| `sample-simple.csv` | Sample input CSV, 10 rows of synthetic people data. |
-| `run-AmazonS3_node1794755145592-4-part-r-00000` | Sample output produced by the job (one JSON object per line), kept as-is from the Glue run. |
-| `README.md` | This file. |
+| **What it does** | CSV in S3 → JSON Lines in S3, one object per row |
+| **Stack** | AWS Glue 4.x, PySpark, Python 3, S3, Glue Data Catalog |
+| **Input** | Any CSV under an S3 prefix (`withHeader=True`, `,`, `"`) |
+| **Output** | `format="json"` → newline-delimited JSON, folder per run |
+| **Quality gate** | `EvaluateDataQuality` ruleset: `ColumnCount > 0` |
+| **Cost model** | Pay per DPU-hour while the run is active |
+
+## Sample input → output
+
+`sample-simple.csv` (10 rows, synthetic people data):
+
+```csv
+id,first_name,last_name,email,age,city,salary,joined
+1,Liam,Williams,liam.williams1@sample.net,49,Riverside,156973.24,2020-04-18
+2,Jane,Williams,jane.williams2@example.com,71,Fairview,50435.05,2024-01-27
+```
+
+`sample-simple.jsonl` — the file Glue actually produced:
+
+```json
+{"id":"1","first_name":"Liam","last_name":"Williams","email":"liam.williams1@sample.net","age":"49","city":"Riverside","salary":"156973.24","joined":"2020-04-18"}
+{"id":"2","first_name":"Jane","last_name":"Williams","email":"jane.williams2@example.com","age":"71","city":"Fairview","salary":"50435.05","joined":"2024-01-27"}
+```
+
+Every value is a **string** and objects are **not** wrapped in an array — both are
+consequences of CSVs having no schema and of Glue writing JSON Lines.
 
 ## How it works
 
-1. **Read** — `glueContext.create_dynamic_frame.from_options()` reads every object under the input S3 prefix as CSV, with `withHeader = True`, separator `,`, and quote character `"`.
-2. **Data quality** — `EvaluateDataQuality` applies the default ruleset (`ColumnCount > 0`) and publishes the results to the Data Quality context. Publishing failures are best-effort and do not stop the job.
-3. **Write** — `glueContext.write_dynamic_frame.from_options()` writes the frame to the output prefix in `json` format.
+1. **Read** — `create_dynamic_frame.from_options(connection_type="s3", format="csv")` reads every file under the input prefix (`recurse: True`) into a DynamicFrame.
+2. **Check** — `EvaluateDataQuality` runs `ColumnCount > 0` and publishes results to the Data Quality context; publishing is `BEST_EFFORT`, so a metrics failure never blocks the load.
+3. **Write** — `write_dynamic_frame.from_options(format="json")` lands the records in the output prefix, partitioned by nothing (`partitionKeys: []`).
 
-The job is split into three Glue Data Catalog nodes: `AmazonS3_node1794755122687` (source), `EvaluateDataQuality_node1794755070003`, and `AmazonS3_node1794755145592` (target).
+## Repo layout
 
-## Configuration
-
-The S3 locations are **hard-coded** in the script and must be changed before you run it in your own account:
-
-```python
-# input  (CSV)
-"paths": ["s3://awss3input-645757704814-ap-southeast-2-an"]
-
-# output (JSON)
-"path": "s3://awss3jsonbucket-disha"
 ```
-
-Also update the region (`ap-southeast-2` in this run) and give the Glue role `s3:GetObject`/`s3:ListBucket` on the input bucket and `s3:PutObject` on the output bucket.
-
-The job requires the `JOB_NAME` argument, resolved via `getResolvedOptions`:
-
-```python
-args = getResolvedOptions(sys.argv, ['JOB_NAME'])
+csv_to_json.py       Glue job script (read → quality → write)
+sample-simple.csv    Sample input, 10 rows
+sample-simple.jsonl  Sample output kept from a real Glue run
+docs/pipeline.png    Architecture diagram (pipeline.svg is the editable source)
+screenshots/         Console captures (see screenshots/README.md)
 ```
 
 ## Running it
 
-1. Create two S3 buckets (or reuse existing ones) and upload the CSV to the input prefix.
-2. In the AWS Glue console, create a Spark job, point it at `csv_to_json.py`, and set:
-   - **Glue version:** 4.0 or later (needs `awsgluedq`)
-   - **Language:** Python 3
-   - **IAM role:** one with the S3 permissions above
-3. Start the run. The output appears under the output prefix in files named like `run-<job-node>-part-r-00000`.
-4. Download or copy the output file into this repo if you want to keep a sample of a new run.
+1. Upload a CSV to your input bucket.
+2. Create a Glue job pointing at `csv_to_json.py` — Glue **4.0+** (needs `awsgluedq`), Python 3.
+3. Give the job role `s3:GetObject` + `s3:ListBucket` on the input bucket and `s3:PutObject` on the output bucket.
+4. Set the `JOB_NAME` argument (the script resolves it via `getResolvedOptions`) and start the run.
 
-## Output format
+> **Before running in your account**, change the two hard-coded paths in `csv_to_json.py`:
+> `s3://awss3input-645757704814-ap-southeast-2-an` (input) and `s3://awss3jsonbucket-disha` (output),
+> plus the region if you aren't in `ap-southeast-2`.
 
-The job writes **newline-delimited JSON** (JSON Lines), *not* a single JSON array: one object per line, no commas between objects, pretty-printed validation requires splitting on newlines.
+## Design decisions
 
-```json
-{"id":"1","first_name":"Liam","last_name":"Williams","email":"liam.williams1@sample.net","age":"49","city":"Riverside","salary":"156973.24","joined":"2020-04-18"}
-```
+- **Managed Glue over a Lambda or a script** — CSV/JSON conversion is embarrassingly parallel; Glue scales on data volume and handles schema drift better than hand-rolled `csv` module code.
+- **JSON Lines over a single array** — the output streams into Athena, Redshift `COPY`, or any line-oriented consumer without being parsed whole into memory.
+- **Quality check in-flight** — validating inside the same job means bad loads never reach the output prefix, with no separate crawler to schedule.
+- **DynamicFrames over DataFrames** — the script was generated from Glue Studio, so it stays editable in the visual editor as well as in code.
 
-Notes:
+## Known limitations / next steps
 
-- Every value is a **string**, because Glue reads the CSV without inference. Add a `ResolveChoice`/cast step if you need numeric types.
-- Output is written to a **folder** per run/partition (`partitionKeys: []` means no partitioning), not to a single named file.
-- Empty input directories produce a job that finishes with no output file.
+- **No type inference** — all columns are strings. Add `ResolveChoice` or explicit casts for `age`, `salary`, and `joined`.
+- **Many output files** — one file per Spark partition. `coalesce(1)` if a single file is required (at the cost of parallelism).
+- **Hard-coded paths** — should be `--INPUT_PATH` / `--OUTPUT_PATH` job parameters.
+- **No partitioning** — partition output by `joined` year/month once volume grows.
+- **No tests** — a local `pyspark` fixture over `sample-simple.csv` would make the transform CI-testable.
 
-## Requirements
+## Screenshots
 
-- AWS account with permission to create S3 buckets, Glue jobs, and IAM roles
-- An S3 VPC endpoint or internet access for the Glue job if it runs in a VPC
+Glue console captures belong in [`screenshots/`](screenshots/README.md). Once you add the PNGs, uncomment them here:
 
-No local installation is needed — the script runs on AWS Glue, not on your machine.
+<!--
+![Glue job diagram](screenshots/glue-job-diagram.png)
+![Data quality results](screenshots/data-quality-results.png)
+![S3 output object](screenshots/s3-output.png)
+-->
 
 ## License
 
-Add a license of your choice (e.g. MIT) before publishing.
+MIT (add a `LICENSE` file if you publish this).
