@@ -10,15 +10,13 @@ spark-warehouse/
 metastore_db/
 *.log
 .glue/
-.freebuff/
 
 # OS / editor
 .DS_Store
 Thumbs.db
 .idea/
-.vscode/
 
 # Secrets and local config
-.env
-.env.*
 !.env.example
+config.bat
+node_modules
