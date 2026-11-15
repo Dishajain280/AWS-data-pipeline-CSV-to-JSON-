@@ -10,6 +10,7 @@ spark-warehouse/
 metastore_db/
 *.log
 .glue/
+.freebuff/
 
 # OS / editor
 .DS_Store
